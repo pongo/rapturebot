@@ -8,10 +8,10 @@ from telegram import MessageEntity, ChatAction
 from src.config import CONFIG
 from src.modules.bayanometer import Bayanometer
 from src.utils.logger_helpers import get_logger
-from src.utils.send_video_helpers import send_images, send_videos
-from src.utils.text_helpers import truncate
+from src.utils.send_video_helpers import pick_one
 
 logger = get_logger(__name__)
+DOWNLOADER_API = "http://localhost:3001/api/v1"
 re_twitter_url = re.compile(r"https?://(?:x|twitter).com/([0-9-a-zA-Z_]{1,20})/status/([0-9]*)")
 twitter_third_api_key = CONFIG.get('twitter_third_api_key', None)
 
@@ -54,8 +54,6 @@ def process_message_for_twitter(message: telegram.Message) -> bool:
 def call(message: telegram.Message, twitter_username: str, twitter_id: str):
     try:
         message.chat.send_action(action=ChatAction.UPLOAD_VIDEO)
-        is_private = message.chat.id >= 0
-
         r = fetch_post(twitter_id)
         if r is None:
             logger.error(f"Third twitter api returns None for {twitter_id}")
@@ -63,23 +61,48 @@ def call(message: telegram.Message, twitter_username: str, twitter_id: str):
             return
         text, images, videos = r
 
-        if len(images) == 0 and len(videos) == 0:
-            message.reply_text(truncate(text, 4000))
-        else:
-            sent_images = send_images(message, images, text)
-            if sent_images:
-                Bayanometer.check_sent_images(message.bot, message, sent_images)
-            text_sent = bool(sent_images)
-            send_videos(message, videos, text, text_sent, is_private)
-
-        logger.info(f"Processed twitter {twitter_id}")
+        videos = [pick_one(variants, best_quality=True) for variants in videos]
+        send_telegram(message, text, images, videos)
     except Exception as e:
-        logger.error("Failed to download twitter %s: %s" % (twitter_id, repr(e)))
-        logger.error(e)
+        logger.error("Failed to process Twitter %s: %s", twitter_id, type(e).__name__)
+
+
+def send_telegram(message: telegram.Message, text, images, videos) -> bool:
+    response = requests.post(
+        f"{DOWNLOADER_API}/send-telegram",
+        json={
+            "bot_token": message.bot.token,
+            "chat_id": message.chat.id,
+            "reply_to_message_id": message.message_id,
+            "text": text,
+            "images": images,
+            "videos": videos,
+            "mode": "album",
+        },
+        timeout=(5, 900),
+        allow_redirects=False,
+    )
+    result = response.json()
+    ok = result["ok"]
+    delivery = result["value"] if ok else result["error"]
+    sent_images = [
+        telegram.Message.de_json(photo, message.bot)
+        for photo in delivery.get("photo_messages", [])
+    ]
+    if sent_images:
+        Bayanometer.check_sent_images(message.bot, message, sent_images)
+    if not ok:
+        logger.error("Twitter Telegram delivery failed for %s:%s: %s",
+                     message.chat.id, message.message_id, delivery["code"])
+    return ok
 
 
 def fetch_post(twitter_id):
-    r = requests.post(f'http://localhost:3001/api/v1/twitter', json={"id": twitter_id})
+    # return "caption", ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg"], []
+    # return "", [], ["https://download.samplelib.com/mp4/sample-5s.mp4"]
+    # return "caption", ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg", "https://telegram.org/example/photo.jpg"], ["https://telegram.org/example/video.mp4"]
+
+    r = requests.post(f"{DOWNLOADER_API}/twitter", json={"id": twitter_id})
     res = r.json()
     if not res['ok']:
         logger.error(res)

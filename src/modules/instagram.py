@@ -8,7 +8,6 @@ from telegram import MessageEntity, ChatAction
 from src.modules.bayanometer import Bayanometer
 from src.utils.callback_helpers import get_callback_data
 from src.utils.logger_helpers import get_logger
-from src.utils.send_video_helpers import send_images, send_videos
 
 logger = get_logger(__name__)
 CACHE_PREFIX = 'instagram'
@@ -122,22 +121,46 @@ def process_message_for_instagram(message: telegram.Message) -> bool:
 def call(message: telegram.Message, post_id: str, url: str, story=False):
     try:
         message.chat.send_action(action=ChatAction.UPLOAD_PHOTO)
-        # is_private = message.chat.id >= 0
         r = fetch_post(post_id, url, story)
         if r is None:
-            logger.error(f"Third instagram api returns None for {post_id}")
+            logger.error(f"All instagram apis returns None for {post_id}")
             message.reply_text(url.replace('instagram.com', 'eeinstagram.com'))
             return
 
         images, videos = r
-        sent_images = send_images(message, images)
-        if sent_images:
-            Bayanometer.check_sent_images(message.bot, message, sent_images)
-        send_videos(message, videos)
-        logger.info(f"Processed instagram {post_id}")
+        send_telegram(message, images, videos)
     except Exception as e:
         logger.error("Failed to download instagram %s: %s" % (post_id, repr(e)))
         logger.error(e)
+
+
+def send_telegram(message: telegram.Message, images, videos) -> bool:
+    response = requests.post(
+        "http://localhost:3001/api/v1/send-telegram",
+        json={
+            "bot_token": message.bot.token,
+            "chat_id": message.chat.id,
+            "reply_to_message_id": message.message_id,
+            "images": images,
+            "videos": videos,
+            "mode": "album",
+        },
+        timeout=(5, 900),
+        allow_redirects=False,
+    )
+    result = response.json()
+    ok = result["ok"]
+    delivery = result["value"] if ok else result["error"]
+    sent_images = [
+        telegram.Message.de_json(photo, message.bot)
+        for photo in delivery.get("photo_messages", [])
+    ]
+    if sent_images:
+        Bayanometer.check_sent_images(message.bot, message, sent_images)
+    if not ok:
+        logger.error("Instagram Telegram delivery failed for %s:%s: %s",
+                     message.chat.id, message.message_id, delivery["code"])
+    return ok
 
 
 def fetch_post(post_id: str, url: str, story=False):
@@ -157,6 +180,7 @@ def fetch_post(post_id: str, url: str, story=False):
     #            "https://download.samplelib.com/jpeg/sample-green-100x75.jpg",
     #            # "https://download.samplelib.com/jpeg/sample-blue-100x75.jpg"
     #        ], []
+    # return ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg", "https://telegram.org/example/photo.jpg"], ["https://telegram.org/example/video.mp4"]
     # return None
 
     if story:

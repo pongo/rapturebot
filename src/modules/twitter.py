@@ -59,24 +59,30 @@ def call(message: telegram.Message, twitter_username: str, twitter_id: str):
             logger.error(f"Third twitter api returns None for {twitter_id}")
             message.reply_text(f"https://vxtwitter.com/{twitter_username}/status/{twitter_id}")
             return
-        text, images, videos = r
-
-        videos = [pick_one(variants, best_quality=True) for variants in videos]
-        send_telegram(message, text, images, videos)
+        send_telegram(message, r)
     except Exception as e:
         logger.error("Failed to process Twitter %s: %s", twitter_id, type(e).__name__)
 
 
-def send_telegram(message: telegram.Message, text, images, videos) -> bool:
+def prepare_album(post):
+    return {
+        "text": post["text"],
+        "images": post["images"],
+        "videos": [pick_one(variants, best_quality=True) for variants in post["videos"]],
+    }
+
+
+def send_telegram(message: telegram.Message, post) -> bool:
+    album = prepare_album(post)
+    if "quote" in post:
+        album["quote"] = prepare_album(post["quote"])
     response = requests.post(
         f"{DOWNLOADER_API}/send-telegram",
         json={
             "bot_token": message.bot.token,
             "chat_id": message.chat.id,
             "reply_to_message_id": message.message_id,
-            "text": text,
-            "images": images,
-            "videos": videos,
+            **album,
             "mode": "album",
         },
         timeout=(5, 900),
@@ -108,7 +114,4 @@ def fetch_post(twitter_id):
         logger.error(res)
         return None
 
-    text = res["value"]["text"]
-    videos = res["value"]["videos"]
-    images = res["value"]["images"]
-    return text, images, videos
+    return res["value"]

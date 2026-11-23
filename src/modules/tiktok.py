@@ -1,18 +1,15 @@
 import re
-import os
-import shutil
 
 import requests
 import telegram
 from telegram import MessageEntity, ChatAction
 
 from src.utils.logger_helpers import get_logger
-from src.utils.misc import CustomNamedTemporaryFile
 
 logger = get_logger(__name__)
 re_tiktok_url = re.compile(r"^https:\/\/(www|m|vm|vt)\.tiktok\.com\/.+$")
 
-SEND_VIDEO_SIZE_LIMIT = 50 * 1048576  # 50mb https://core.telegram.org/bots/api#sendvideo
+DOWNLOADER_API = "http://localhost:3001/api/v1"
 
 
 def get_first_tiktok_url_from_message(message: telegram.Message):
@@ -33,77 +30,51 @@ def process_message_for_tiktok(message: telegram.Message) -> bool:
     return True
 
 
-# yt-dlp тоже умеет тиктоки скачивать. через --max-filesize можно задать ограничение в 50 мб
 def call(message: telegram.Message, url: str):
     try:
         message.chat.send_action(action=ChatAction.UPLOAD_VIDEO)
-
         videos = fetch_api(url)
-        if not videos:
-            logger.error(f"Tiktok api returns None for {url}")
-            send_vxtiktok(message, url)
+        if videos and send_telegram(message, videos):
             return
+    except (requests.RequestException, ValueError):
+        logger.error("TikTok downloader request failed for %s", url)
+    except telegram.error.TelegramError:
+        logger.error("Could not send TikTok upload action for %s", url)
 
-        too_big = False
-        for video_url in videos:
-            r = send_video(message, video_url)
-            if r["ok"]:
-                logger.info(f"Processed tiktok {url}")
-                return
-            if r["too_big"]:
-                logger.info(f"[inside] too_big tiktok {url}")
-            if not too_big and r["too_big"]:
-                too_big = True
-
-        if too_big:
-            logger.info(f"Processed too_big tiktok {url}")
-            message.reply_html(f"""Телеграм не дает отправить видео больше 50 мб. Качайте сами:\n\n<a href="{videos[0]}">Video</a>""")
-        else:
-            logger.info(f"Processed VX tiktok {url}")
-            send_vxtiktok(message, url)
-    except Exception as e:
-        logger.error("Failed to download tiktok %s: %s" % (url, repr(e)))
-        logger.error(e)
+    try:
+        send_vxtiktok(message, url)
+    except telegram.error.TelegramError:
+        logger.error("Could not send TikTok fallback for %s", url)
 
 
 def send_vxtiktok(message: telegram.Message, url: str):
     message.reply_text(url.replace("tiktok.com", "vxtiktok.com"))
 
 
-def send_video(message: telegram.Message, video_url: str):
-    try:
-        with CustomNamedTemporaryFile(suffix='.mp4') as f:
-            with requests.get(video_url, stream=True, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:101.0) Gecko/20100101 Firefox/101.0'}) as r:
-                if not r.ok:
-                    logger.info(f"Failed to download video ({r.status_code}) {video_url}")
-                    return {"ok": False, "cant_download": True, "too_big": False}
-
-                file_size = int(r.headers.get('Content-length', 0))
-                if file_size >= SEND_VIDEO_SIZE_LIMIT:
-                    return {"ok": False, "cant_download": False, "too_big": True}
-
-                r.raw.decode_content = True
-                shutil.copyfileobj(r.raw, f)
-
-            with open(f.name, "rb") as infile:
-                infile.seek(0, os.SEEK_END)
-                file_size = infile.tell()
-                if file_size >= SEND_VIDEO_SIZE_LIMIT:
-                    return {"ok": False, "cant_download": False, "too_big": True}
-
-            message.reply_video(video=open(f.name, "rb"))
-            return {"ok": True}
-    except Exception as e:
-        logger.error("Failed to download tiktok: %s" % (repr(e)))
-        logger.error(e)
-        return {"ok": False, "cant_download": True, "too_big": False}
+def send_telegram(message: telegram.Message, videos):
+    response = requests.post(
+        f"{DOWNLOADER_API}/send-telegram",
+        json={
+            "bot_token": message.bot.token,
+            "chat_id": message.chat.id,
+            "reply_to_message_id": message.message_id,
+            "videos": videos,
+            "mode": "first_available",
+        },
+        timeout=(5, 900),
+        allow_redirects=False,
+    )
+    return response.status_code == 200 and response.json().get("ok") is True
 
 
 def fetch_api(url: str):
-    r = requests.post(f'http://localhost:3001/api/v1/tiktok-video', json={"video": url})
-    res = r.json()
-    if not res['ok']:
-        logger.error(res)
+    response = requests.post(
+        f"{DOWNLOADER_API}/tiktok-video",
+        json={"video": url},
+        timeout=(5, 120),
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not result["ok"]:
         return None
-
-    return res["value"]["videos"]
+    return result["value"]["videos"]

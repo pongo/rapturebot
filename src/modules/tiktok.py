@@ -58,7 +58,8 @@ def call(message: telegram.Message, url: str):
 
 
 def send_vxtiktok(message: telegram.Message, url: str):
-    message.reply_text(url.replace("tiktok.com", "vxtiktok.com"))
+    # https://github.com/Kyrela/FixTweetBot/blob/main/FIXERS.md
+    message.reply_text(url.replace("tiktok.com", "kktiktok.com"))
 
 
 def send_telegram(message: telegram.Message, videos) -> Tuple[bool, bool]:

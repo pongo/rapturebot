@@ -137,7 +137,10 @@ def call(message: telegram.Message, post_id: str, url: str, story=False):
         logger.error("Instagram downloader request failed for %s (%s)", post_id, type(error).__name__)
 
     try:
-        message.reply_text(url.replace('instagram.com', 'eeinstagram.com', 1))
+        # kk, fx, og, zz, fxig.seria.moe
+        # https://github.com/Kyrela/FixTweetBot/blob/main/FIXERS.md
+        # https://www.raycast.com/eggsy/fix-link-embeds
+        message.reply_text(url.replace('instagram.com', 'kkinstagram.com', 1))
     except telegram.error.TelegramError as error:
         logger.error("Instagram fallback reply failed for %s (%s)", post_id, type(error).__name__)
 

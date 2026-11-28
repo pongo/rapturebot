@@ -70,7 +70,8 @@ def call(message: telegram.Message, twitter_username: str, twitter_id: str):
         logger.error("Twitter downloader request failed for %s (%s)", twitter_id, type(error).__name__)
 
     try:
-        message.reply_text(f"https://vxtwitter.com/{twitter_username}/status/{twitter_id}")
+        # https://github.com/Kyrela/FixTweetBot/blob/main/FIXERS.md
+        message.reply_text(f"https://fxtwitter.com/{twitter_username}/status/{twitter_id}")
     except telegram.error.TelegramError as error:
         logger.error("Twitter fallback reply failed for %s (%s)", twitter_id, type(error).__name__)
 

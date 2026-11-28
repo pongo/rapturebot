@@ -1,9 +1,10 @@
 import re
-from typing import Optional, Tuple
+from contextlib import suppress
+from typing import List, Optional, Tuple, TypedDict
 
 import requests
 import telegram
-from telegram import MessageEntity, ChatAction
+from telegram import ChatAction, MessageEntity
 
 from src.config import CONFIG
 from src.modules.bayanometer import Bayanometer
@@ -52,19 +53,39 @@ def process_message_for_twitter(message: telegram.Message) -> bool:
 
 
 def call(message: telegram.Message, twitter_username: str, twitter_id: str):
-    try:
+    with suppress(telegram.error.TelegramError):
         message.chat.send_action(action=ChatAction.UPLOAD_VIDEO)
-        r = fetch_post(twitter_id)
-        if r is None:
-            logger.error(f"Third twitter api returns None for {twitter_id}")
-            message.reply_text(f"https://vxtwitter.com/{twitter_username}/status/{twitter_id}")
-            return
-        send_telegram(message, r)
-    except Exception as e:
-        logger.error("Failed to process Twitter %s: %s", twitter_id, type(e).__name__)
+
+    try:
+        album = fetch_post(twitter_id)
+        if album is not None:
+            ok, should_refresh = send_telegram(message, album)
+            if should_refresh:
+                refreshed = fetch_post(twitter_id)
+                if refreshed is not None and album_media(refreshed) != album_media(album):
+                    ok, _ = send_telegram(message, refreshed)
+            if ok:
+                return
+    except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as error:
+        logger.error("Twitter downloader request failed for %s (%s)", twitter_id, type(error).__name__)
+
+    try:
+        message.reply_text(f"https://vxtwitter.com/{twitter_username}/status/{twitter_id}")
+    except telegram.error.TelegramError as error:
+        logger.error("Twitter fallback reply failed for %s (%s)", twitter_id, type(error).__name__)
 
 
-def prepare_album(post):
+class AlbumMedia(TypedDict):
+    text: str
+    images: List[str]
+    videos: List[str]
+
+
+class TwitterAlbum(AlbumMedia, total=False):
+    quote: AlbumMedia
+
+
+def prepare_album(post) -> TwitterAlbum:
     return {
         "text": post["text"],
         "images": post["images"],
@@ -72,10 +93,12 @@ def prepare_album(post):
     }
 
 
-def send_telegram(message: telegram.Message, post) -> bool:
-    album = prepare_album(post)
-    if "quote" in post:
-        album["quote"] = prepare_album(post["quote"])
+def album_media(album):
+    quote = album.get("quote", {})
+    return album["images"], album["videos"], quote.get("images", []), quote.get("videos", [])
+
+
+def send_telegram(message: telegram.Message, album) -> Tuple[bool, bool]:
     response = requests.post(
         f"{DOWNLOADER_API}/send-telegram",
         json={
@@ -90,28 +113,38 @@ def send_telegram(message: telegram.Message, post) -> bool:
     )
     result = response.json()
     ok = result["ok"]
+    if not isinstance(ok, bool):
+        raise ValueError("Invalid delivery status")
     delivery = result["value"] if ok else result["error"]
-    sent_images = [
-        telegram.Message.de_json(photo, message.bot)
-        for photo in delivery.get("photo_messages", [])
-    ]
-    if sent_images:
-        Bayanometer.check_sent_images(message.bot, message, sent_images)
-    if not ok:
-        logger.error("Twitter Telegram delivery failed for %s:%s: %s",
-                     message.chat.id, message.message_id, delivery["code"])
-    return ok
+    photos = delivery.get("photo_messages", [])
+    if photos:
+        try:
+            sent_images = [telegram.Message.de_json(photo, message.bot) for photo in photos]
+            Bayanometer.check_sent_images(message.bot, message, sent_images)
+        except Exception as error:
+            logger.error("Twitter sent photo processing failed for %s:%s (%s)",
+                         message.chat.id, message.message_id, type(error).__name__)
+    should_refresh = (
+        not ok
+        and delivery.get("code") == "VIDEO_DOWNLOAD_FAILED"
+        and delivery.get("message_ids") == []
+    )
+    return ok, should_refresh
 
 
-def fetch_post(twitter_id):
+def fetch_post(twitter_id: str) -> Optional[TwitterAlbum]:
     # return "caption", ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg"], []
-    # return "", [], ["https://download.samplelib.com/mp4/sample-5s.mp4"]
+    # return {"text": "", "images": [], "videos": ["https://download.samplelib.com/mp4/sample-5s.mp4"]}
     # return "caption", ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg", "https://telegram.org/example/photo.jpg"], ["https://telegram.org/example/video.mp4"]
 
-    r = requests.post(f"{DOWNLOADER_API}/twitter", json={"id": twitter_id})
+    r = requests.post(f"{DOWNLOADER_API}/twitter", json={"id": twitter_id},
+                      timeout=(5, 900), allow_redirects=False)
     res = r.json()
     if not res['ok']:
-        logger.error(res)
         return None
 
-    return res["value"]
+    post = res["value"]
+    album = prepare_album(post)
+    if "quote" in post:
+        album["quote"] = prepare_album(post["quote"])
+    return album if any(album.values()) else None

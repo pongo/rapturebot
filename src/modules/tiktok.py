@@ -1,8 +1,10 @@
 import re
+from contextlib import suppress
+from typing import List, Optional, Tuple
 
 import requests
 import telegram
-from telegram import MessageEntity, ChatAction
+from telegram import ChatAction, MessageEntity
 
 from src.utils.logger_helpers import get_logger
 
@@ -31,27 +33,35 @@ def process_message_for_tiktok(message: telegram.Message) -> bool:
 
 
 def call(message: telegram.Message, url: str):
-    try:
+    with suppress(telegram.error.TelegramError):
         message.chat.send_action(action=ChatAction.UPLOAD_VIDEO)
+
+    try:
         videos = fetch_api(url)
-        if videos and send_telegram(message, videos):
-            return
-    except (requests.RequestException, ValueError):
-        logger.error("TikTok downloader request failed for %s", url)
-    except telegram.error.TelegramError:
-        logger.error("Could not send TikTok upload action for %s", url)
+        if videos:
+            ok, should_refresh = send_telegram(message, videos)
+            if should_refresh:
+                refreshed = fetch_api(url)
+                if refreshed and refreshed != videos:
+                    ok, _ = send_telegram(message, refreshed)
+            if ok:
+                return
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        logger.error("TikTok downloader request failed for %s:%s (%s)",
+                     message.chat.id, message.message_id, type(error).__name__)
 
     try:
         send_vxtiktok(message, url)
-    except telegram.error.TelegramError:
-        logger.error("Could not send TikTok fallback for %s", url)
+    except telegram.error.TelegramError as error:
+        logger.error("TikTok fallback reply failed for %s:%s (%s)",
+                     message.chat.id, message.message_id, type(error).__name__)
 
 
 def send_vxtiktok(message: telegram.Message, url: str):
     message.reply_text(url.replace("tiktok.com", "vxtiktok.com"))
 
 
-def send_telegram(message: telegram.Message, videos):
+def send_telegram(message: telegram.Message, videos) -> Tuple[bool, bool]:
     response = requests.post(
         f"{DOWNLOADER_API}/send-telegram",
         json={
@@ -64,10 +74,20 @@ def send_telegram(message: telegram.Message, videos):
         timeout=(5, 900),
         allow_redirects=False,
     )
-    return response.status_code == 200 and response.json().get("ok") is True
+    result = response.json()
+    ok = result["ok"]
+    if not isinstance(ok, bool):
+        raise ValueError("Invalid delivery status")
+    if ok:
+        return True, False
+    error = result["error"]
+    should_refresh = error.get("code") == "VIDEO_DOWNLOAD_FAILED" and error.get("message_ids") == []
+    return False, should_refresh
 
 
-def fetch_api(url: str):
+def fetch_api(url: str) -> Optional[List[str]]:
+    # return ["https://download.samplelib.com/mp4/sample-5s.mp4"]
+
     response = requests.post(
         f"{DOWNLOADER_API}/tiktok-video",
         json={"video": url},

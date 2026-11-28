@@ -1,9 +1,10 @@
 import re
-from typing import Optional
+from contextlib import suppress
+from typing import List, NamedTuple, Optional, Tuple
 
 import requests
 import telegram
-from telegram import MessageEntity, ChatAction
+from telegram import ChatAction, MessageEntity
 
 from src.modules.bayanometer import Bayanometer
 from src.utils.callback_helpers import get_callback_data
@@ -119,22 +120,34 @@ def process_message_for_instagram(message: telegram.Message) -> bool:
 
 
 def call(message: telegram.Message, post_id: str, url: str, story=False):
-    try:
+    with suppress(telegram.error.TelegramError):
         message.chat.send_action(action=ChatAction.UPLOAD_PHOTO)
-        r = fetch_post(post_id, url, story)
-        if r is None:
-            logger.error(f"All instagram apis returns None for {post_id}")
-            message.reply_text(url.replace('instagram.com', 'eeinstagram.com'))
-            return
 
-        images, videos = r
-        send_telegram(message, images, videos)
-    except Exception as e:
-        logger.error("Failed to download instagram %s: %s" % (post_id, repr(e)))
-        logger.error(e)
+    try:
+        media = fetch_post(post_id, url, story)
+        if media is not None:
+            delivery = send_telegram(message, *media)
+            if delivery.should_refresh:
+                refreshed = fetch_post(post_id, url, story)
+                if refreshed is not None and refreshed != media:
+                    delivery = send_telegram(message, *refreshed)
+            if delivery.ok:
+                return
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        logger.error("Instagram downloader request failed for %s (%s)", post_id, type(error).__name__)
+
+    try:
+        message.reply_text(url.replace('instagram.com', 'eeinstagram.com', 1))
+    except telegram.error.TelegramError as error:
+        logger.error("Instagram fallback reply failed for %s (%s)", post_id, type(error).__name__)
 
 
-def send_telegram(message: telegram.Message, images, videos) -> bool:
+class DeliveryResult(NamedTuple):
+    ok: bool
+    should_refresh: bool
+
+
+def send_telegram(message: telegram.Message, images, videos) -> DeliveryResult:
     response = requests.post(
         "http://localhost:3001/api/v1/send-telegram",
         json={
@@ -150,20 +163,30 @@ def send_telegram(message: telegram.Message, images, videos) -> bool:
     )
     result = response.json()
     ok = result["ok"]
+    if not isinstance(ok, bool):
+        raise ValueError("Invalid delivery status")
     delivery = result["value"] if ok else result["error"]
-    sent_images = [
-        telegram.Message.de_json(photo, message.bot)
-        for photo in delivery.get("photo_messages", [])
-    ]
-    if sent_images:
+    check_sent_photos(message, delivery.get("photo_messages", []))
+    should_refresh = (
+        not ok
+        and delivery.get("code") == "VIDEO_DOWNLOAD_FAILED"
+        and delivery.get("message_ids") == []
+    )
+    return DeliveryResult(ok, should_refresh)
+
+
+def check_sent_photos(message: telegram.Message, photos):
+    if not photos:
+        return
+    try:
+        sent_images = [telegram.Message.de_json(photo, message.bot) for photo in photos]
         Bayanometer.check_sent_images(message.bot, message, sent_images)
-    if not ok:
-        logger.error("Instagram Telegram delivery failed for %s:%s: %s",
-                     message.chat.id, message.message_id, delivery["code"])
-    return ok
+    except Exception as error:
+        logger.error("Instagram sent photo processing failed for %s:%s (%s)",
+                     message.chat.id, message.message_id, type(error).__name__)
 
 
-def fetch_post(post_id: str, url: str, story=False):
+def fetch_post(post_id: str, url: str, story: bool = False) -> Optional[Tuple[List[str], List[str]]]:
     # return [], ["https://download.samplelib.com/mp4/sample-5s.mp4"]
     # return ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg"], []
     # return [
@@ -184,19 +207,23 @@ def fetch_post(post_id: str, url: str, story=False):
     # return None
 
     if story:
-        r = requests.post(f'http://localhost:3001/api/v1/instagram_story',
-                          json={"id": post_id, "url": url})
+        endpoint = 'http://localhost:3001/api/v1/instagram_story'
+        data = {"id": post_id, "url": url}
     else:
-        r = requests.post(f'http://localhost:3001/api/v2/instagram',
-                          json={"post_id": post_id})
+        endpoint = 'http://localhost:3001/api/v2/instagram'
+        data = {"post_id": post_id}
+    r = requests.post(endpoint, json=data, timeout=(5, 900), allow_redirects=False)
     res = r.json()
-    if not res['ok']:
-        logger.error(res)
+    if res['ok'] is False:
         return None
+    if res['ok'] is not True:
+        raise ValueError("Invalid Instagram lookup status")
 
     videos = res["value"]["videos"]
     images = res["value"]["images"]
-    if len(images) == 0 and len(videos) == 0:
-        logger.error("Failed to download instagram %s: empty result" % post_id)
+    if not all(isinstance(urls, list) and all(isinstance(item, str) for item in urls)
+               for urls in (images, videos)):
+        raise ValueError("Invalid Instagram media URLs")
+    if not images and not videos:
         return None
     return images, videos

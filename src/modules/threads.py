@@ -1,4 +1,6 @@
 import re
+from contextlib import suppress
+from typing import List, NamedTuple, Optional, Tuple
 
 import requests
 import telegram
@@ -6,9 +8,9 @@ from telegram import MessageEntity, ChatAction
 
 from src.modules.bayanometer import Bayanometer
 from src.utils.logger_helpers import get_logger
-from src.utils.send_video_helpers import send_images, send_videos
 
 logger = get_logger(__name__)
+DOWNLOADER_API = "http://localhost:3001/api/v1"
 re_threads_url = re.compile(r"^https://www\.threads\.com/@[\w.-_]+/post/[\w\-_]+")
 CACHE_PREFIX = 'threads'
 MODULE_NAME = CACHE_PREFIX
@@ -54,34 +56,86 @@ def process_message_for_threads(message: telegram.Message) -> bool:
 
 
 def call(message: telegram.Message, url: str):
-    try:
+    with suppress(telegram.error.TelegramError):
         message.chat.send_action(action=ChatAction.UPLOAD_PHOTO)
-        r = fetch_post(url)
-        if r is None:
-            logger.error(f"Third threads api returns None for {url}")
-            return
 
-        images, videos = r
-        sent_images = send_images(message, images)
-        if sent_images:
+    try:
+        media = fetch_post(url)
+        if media is not None:
+            delivery = send_telegram(message, *media)
+            if delivery.should_refresh:
+                refreshed = fetch_post(url)
+                if refreshed is not None and refreshed != media:
+                    delivery = send_telegram(message, *refreshed)
+            if delivery.ok:
+                return
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        logger.error("Threads downloader request failed for %s:%s (%s)",
+                     message.chat.id, message.message_id, type(error).__name__)
+
+    try:
+        message.reply_text(f"Не удалось отправить все медиа из Threads.")
+    except telegram.error.TelegramError as error:
+        logger.error("Threads fallback reply failed for %s:%s (%s)",
+                     message.chat.id, message.message_id, type(error).__name__)
+
+
+class DeliveryResult(NamedTuple):
+    ok: bool
+    should_refresh: bool
+
+
+def send_telegram(message: telegram.Message, images, videos) -> DeliveryResult:
+    response = requests.post(
+        f"{DOWNLOADER_API}/send-telegram",
+        json={
+            "bot_token": message.bot.token,
+            "chat_id": message.chat.id,
+            "reply_to_message_id": message.message_id,
+            "images": images,
+            "videos": videos,
+            "mode": "album",
+        },
+        timeout=(5, 900),
+        allow_redirects=False,
+    )
+    result = response.json()
+    ok = result["ok"]
+    if not isinstance(ok, bool):
+        raise ValueError("Invalid delivery status")
+    delivery = result["value"] if ok else result["error"]
+    photos = delivery.get("photo_messages", [])
+    if photos:
+        try:
+            sent_images = [telegram.Message.de_json(photo, message.bot) for photo in photos]
             Bayanometer.check_sent_images(message.bot, message, sent_images)
-        send_videos(message, videos)
-        logger.info(f"Processed threads {url}")
-    except Exception as e:
-        logger.error("Failed to download threads %s: %s" % (url, repr(e)))
-        logger.error(e)
+        except Exception as error:
+            logger.error("Threads sent photo processing failed for %s:%s (%s)",
+                         message.chat.id, message.message_id, type(error).__name__)
+    should_refresh = (
+        not ok
+        and delivery.get("code") == "VIDEO_DOWNLOAD_FAILED"
+        and delivery.get("message_ids") == []
+    )
+    return DeliveryResult(ok, should_refresh)
 
 
-def fetch_post(url):
-    r = requests.post(f'http://localhost:3001/api/v1/threads', json={"url": url})
+def fetch_post(url: str) -> Optional[Tuple[List[str], List[str]]]:
+    # return [], ["https://download.samplelib.com/mp4/sample-5s.mp4"]
+    # return ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg"], []
+    # return ["https://download.samplelib.com/jpeg/sample-clouds-400x300.jpg", "https://telegram.org/example/photo.jpg"], ["https://telegram.org/example/video.mp4"]
+    # return None
+
+    r = requests.post(f"{DOWNLOADER_API}/threads", json={"url": url},
+                      timeout=(5, 900), allow_redirects=False)
     res = r.json()
-    if not res['ok']:
-        logger.error(res)
+    if res["ok"] is False:
         return None
+    if res["ok"] is not True:
+        raise ValueError("Invalid Threads lookup status")
 
     videos = res["value"]["videos"]
     images = res["value"]["images"]
-    if len(images) == 0 and len(videos) == 0:
-        logger.error("Failed to download threads %s: empty result" % url)
+    if not images and not videos:
         return None
     return images, videos

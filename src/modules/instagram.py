@@ -152,7 +152,7 @@ class DeliveryResult(NamedTuple):
 
 def send_telegram(message: telegram.Message, images, videos) -> DeliveryResult:
     response = requests.post(
-        "http://localhost:3001/api/v1/send-telegram",
+        "http://127.0.0.1:3001/api/v1/send-telegram",
         json={
             "bot_token": message.bot.token,
             "chat_id": message.chat.id,
@@ -210,10 +210,10 @@ def fetch_post(post_id: str, url: str, story: bool = False) -> Optional[Tuple[Li
     # return None
 
     if story:
-        endpoint = 'http://localhost:3001/api/v1/instagram_story'
+        endpoint = 'http://127.0.0.1:3001/api/v1/instagram_story'
         data = {"id": post_id, "url": url}
     else:
-        endpoint = 'http://localhost:3001/api/v2/instagram'
+        endpoint = 'http://127.0.0.1:3001/api/v2/instagram'
         data = {"post_id": post_id}
     r = requests.post(endpoint, json=data, timeout=(5, 900), allow_redirects=False)
     res = r.json()

@@ -12,7 +12,7 @@ from src.utils.logger_helpers import get_logger
 from src.utils.send_video_helpers import pick_one
 
 logger = get_logger(__name__)
-DOWNLOADER_API = "http://localhost:3001/api/v1"
+DOWNLOADER_API = "http://127.0.0.1:3001/api/v1"
 re_twitter_url = re.compile(r"https?://(?:x|twitter).com/([0-9-a-zA-Z_]{1,20})/status/([0-9]*)")
 twitter_third_api_key = CONFIG.get('twitter_third_api_key', None)
 

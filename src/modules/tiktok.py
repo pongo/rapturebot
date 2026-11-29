@@ -11,7 +11,7 @@ from src.utils.logger_helpers import get_logger
 logger = get_logger(__name__)
 re_tiktok_url = re.compile(r"^https:\/\/(www|m|vm|vt)\.tiktok\.com\/.+$")
 
-DOWNLOADER_API = "http://localhost:3001/api/v1"
+DOWNLOADER_API = "http://127.0.0.1:3001/api/v1"
 
 
 def get_first_tiktok_url_from_message(message: telegram.Message):

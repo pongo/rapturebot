@@ -245,7 +245,7 @@ def call_osenya(bot: telegram.Bot, update: telegram.Update, key_media_group: str
         biggest_photo = bot.get_file(update.message.photo[-1].file_id)
         img_url = biggest_photo.file_path
 
-    r = requests.post(f'http://localhost:3000/api/senya', json={"url": img_url})
+    r = requests.post(f'http://127.0.0.1:3000/api/senya', json={"url": img_url})
     res = r.json()
     if not res['ok']:
         logger.error(res)

@@ -10,7 +10,7 @@ from src.modules.bayanometer import Bayanometer
 from src.utils.logger_helpers import get_logger
 
 logger = get_logger(__name__)
-DOWNLOADER_API = "http://localhost:3001/api/v1"
+DOWNLOADER_API = "http://127.0.0.1:3001/api/v1"
 re_threads_url = re.compile(r"^https://www\.threads\.com/@[\w.-_]+/post/[\w\-_]+")
 CACHE_PREFIX = 'threads'
 MODULE_NAME = CACHE_PREFIX

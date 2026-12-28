@@ -254,7 +254,7 @@ def pidor(bot, update):
     send_pidor(bot, update)
 
 
-re_pipixel = re.compile(r"^(.*?[\w]+|_)[,\s]*(\W*)$", re.IGNORECASE | re.DOTALL)
+re_pipixel = re.compile(r"^(.*\w(?:\W*['\"»”’])?)[,\s]*(\W*)$", re.IGNORECASE | re.DOTALL)
 re_ellipsis_at_end = re.compile(r"\.{3,}$", re.IGNORECASE | re.DOTALL)
 re_chuvak_begin = re.compile(r"^(чувак|друг|подруг|друзья)", re.IGNORECASE | re.DOTALL)
 re_objective_end = re.compile(r"объективно\W*$", re.IGNORECASE | re.DOTALL)

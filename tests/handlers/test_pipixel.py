@@ -30,6 +30,14 @@ class PipixelTest(unittest.TestCase):
         self.assertEqual('Чувак, конечно дорого, объективно.', pipixel('Конечно дорого.', 'Чувак'))
         self.assertEqual('Чувак, КОНЕЧНО дорого, объективно.', pipixel('КОНЕЧНО дорого.', 'Чувак'))
 
+    def test_closing_quotes(self):
+        for quoted in ('"раз два три"', "'раз два три'", '«раз два три»', '“раз два три”', '‘раз два три’'):
+            with self.subTest(quoted=quoted):
+                self.assertEqual('Друг, ' + quoted + ', объективно', pipixel(quoted, 'Друг'))
+
+        self.assertEqual('Друг, ответ «да?», объективно!', pipixel('Ответ «да?»!', 'Друг'))
+        self.assertEqual('Друг, «да» и нет, объективно.', pipixel('«да» и нет.', 'Друг'))
+
     def test_objective(self):
         self.assertEqual('Объективно?', pipixel('Чувак ты в курсе что Васильев дурак...', ''))
         self.assertEqual('Объективно?', pipixel('Чувак ты в курсе что Васильев дурак', ''))

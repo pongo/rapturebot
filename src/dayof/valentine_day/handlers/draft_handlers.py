@@ -22,15 +22,15 @@ def private_text_handler(bot: telegram.Bot, update: telegram.Update) -> None:
     from_user = get_vuser(user_id)
     entities = message.parse_entities().items()
     mentions = get_mentions(entities)
-    text_html = replace_text_mentions(message.text, entities)
-
-    answer = command_val(text_html, mentions, from_user, get_random_hearts(user_id))
+    # Validate the user's text before HTML entities and mention links increase its length.
+    answer = command_val(message.text, mentions, from_user, get_random_hearts(user_id))
 
     if isinstance(answer, str):
         bot.send_message(user_id, answer, parse_mode=HTML)
         return
 
     if isinstance(answer, CardDraftSelectHeart):
+        answer.text = replace_text_mentions(message.text, entities).strip()
         answer.original_draft_message_id = message.message_id
         cache.set(f'{CACHE_PREFIX}:draft:card:{user_id}', answer, time=TWO_DAYS)
         bot.send_message(user_id, answer.get_message_text(),

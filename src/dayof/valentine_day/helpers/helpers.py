@@ -1,5 +1,6 @@
 import random
-from typing import List, Tuple, Union, Optional, Set, Callable
+from html import escape
+from typing import List, Tuple, Union, Optional, Set, Callable, Iterable
 
 import telegram
 
@@ -39,14 +40,23 @@ def remove_first_word(text: str) -> str:
     return f'{text} '.split(' ', 1)[1].strip()
 
 
-def replace_text_mentions(text: str, entities: List[Tuple[telegram.MessageEntity, str]]) -> str:
-    new_text = text
-    for entity, entity_text in reversed(list(entities)):
-        if entity.type != 'text_mention':
-            continue
-        link = f'<a href="tg://user?id={entity.user.id}">{entity_text}</a>'
-        new_text = new_text[:entity.offset] + link + new_text[entity.offset + entity.length:]
-    return new_text
+def replace_text_mentions(text: str, entities: Iterable[Tuple[telegram.MessageEntity, str]]) -> str:
+    # Telegram measures entity positions in UTF-16 code units, not Python characters.
+    utf16_text = text.encode('utf-16-le')
+    parts = []
+    previous_end = 0
+    mentions = sorted(
+        ((entity, label) for entity, label in entities if entity.type == 'text_mention'),
+        key=lambda item: item[0].offset,
+    )
+    for entity, label in mentions:
+        start = entity.offset * 2
+        end = start + entity.length * 2
+        parts.append(escape(utf16_text[previous_end:start].decode('utf-16-le'), quote=False))
+        parts.append(f'<a href="tg://user?id={entity.user.id}">{escape(label, quote=False)}</a>')
+        previous_end = end
+    parts.append(escape(utf16_text[previous_end:].decode('utf-16-le'), quote=False))
+    return ''.join(parts)
 
 
 def get_mentions(entities: List[Tuple[telegram.MessageEntity, str]]) \
